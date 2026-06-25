@@ -1,0 +1,104 @@
+services:
+  # Internal only (no published port). ACL users (redis/users.acl): `default` is
+  # off; `gateway` is read-only on session keys + pub/sub (cannot SET/DEL/INCR),
+  # `auth` is the only writer, `health` can only PING. NOTE: an --aclfile cannot
+  # contain `#` comments — keep it to `user` lines only.
+  redis:
+    image: redis:7-alpine
+    container_name: auth-redis
+    restart: unless-stopped
+    command: ["redis-server", "--aclfile", "/etc/redis/users.acl"]
+    volumes:
+      - ./redis/users.acl:/etc/redis/users.acl:ro
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning --user health --pass \"${REDIS_PASSWORD:-dev-redis-pw-change-me}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Internal only (no published port).
+  postgres:
+    image: postgres:16-alpine
+    container_name: auth-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: auth
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-auth}
+      POSTGRES_DB: auth
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./redis-auth-service/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth -d auth"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Internal only (no published port): browser never talks to it directly.
+  # Retained for DB migrations (mounted into postgres) and `npm run seed`.
+  redis-auth-service:
+    build: ./redis-auth-service
+    container_name: redis-auth-service
+    restart: unless-stopped
+    environment:
+      PORT: 4000
+      # Named ACL user 'auth' = the only Redis writer (see redis/users.acl).
+      REDIS_URL: redis://auth:${REDIS_PASSWORD:-dev-redis-pw-change-me}@redis:6379
+      # Least-privilege role: DML on users only, not superuser (see 003_roles.sql).
+      DATABASE_URL: postgres://auth_rw:auth_rw@postgres:5432/auth
+      SESSION_TTL: 3600
+      # Shared secret: the gateway must present this to call the write API.
+      # Override via an INTERNAL_TOKEN env var in production.
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  graphql-gateway:
+    build: ./graphql-gateway
+    container_name: graphql-gateway
+    restart: unless-stopped
+    environment:
+      PORT: 4001
+      # Named ACL user 'gateway' = read-only on session data + pub/sub (redis/users.acl).
+      REDIS_URL: redis://gateway:${REDIS_PASSWORD:-dev-redis-pw-change-me}@redis:6379
+      # Read-only Postgres role: the gateway never writes the DB and cannot read
+      # password hashes (see migrations/003_roles.sql). Writes go via the auth service.
+      DATABASE_URL: postgres://gateway_ro:gateway_ro@postgres:5432/auth
+      SESSION_TTL: 3600
+      CORS_ORIGIN: http://localhost:3000
+      COOKIE_NAME: sid
+      AUTH_SERVICE_URL: http://redis-auth-service:4000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+    ports:
+      - "4001:4001"
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis-auth-service:
+        condition: service_healthy
+
+  front-auth:
+    build:
+      context: ./front-auth
+      args:
+        NEXT_PUBLIC_GRAPHQL_URL: http://localhost:4001/graphql
+    container_name: front-auth
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - graphql-gateway
+
+  # Note: front-auth depends only on the gateway now; auth-service is internal.
+volumes:
+  pgdata:

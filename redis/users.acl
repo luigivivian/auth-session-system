@@ -1,0 +1,4 @@
+user default off
+user health on >dev-redis-pw-change-me resetchannels resetkeys -@all +ping
+user gateway on >dev-redis-pw-change-me resetchannels &* ~session:* ~user_sessions:* ~user_gen:* +@read +@connection +@pubsub +getex +info +client
+user auth on >dev-redis-pw-change-me resetchannels ~session:* ~user_sessions:* ~user_gen:* ~rl:login:* +@read +@write +@connection +@scripting +info +client

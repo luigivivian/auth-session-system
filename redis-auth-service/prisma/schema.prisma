@@ -1,0 +1,26 @@
+// The `users` table (and the citext extension + gateway_ro/auth_rw roles) is
+// created by the SQL files in ../migrations, applied on Postgres init. Prisma is
+// used ONLY as a typed query layer here — run `prisma generate`, never
+// `prisma migrate` (which would fight the hand-written roles migration).
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  name         String
+  role         String   @default("user")
+  permissions  String[] @default([])
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("users")
+}
